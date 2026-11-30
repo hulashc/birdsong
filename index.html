@@ -402,10 +402,15 @@
     })();
   </script>
 
+  <!-- Three.js r160, vendored under vendor/three (MIT, see file headers).
+       Served locally rather than from a CDN so the demo has no third-party
+       runtime dependency: it keeps working if the CDN is unreachable, and
+       nothing executes from a host outside this origin. Update by replacing
+       the files and the version in README.md. -->
   <script type="importmap">
     { "imports": {
-      "three":         "https://unpkg.com/three@0.160.0/build/three.module.js",
-      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      "three":         "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/"
     }}
   </script>
 
