@@ -1,6 +1,11 @@
 # Birdsong — Audit & Remediation Plan
 
-**Status:** active · **Opened:** 2026-11-30 · **Baseline commit:** `c028db0`
+**Status:** Waves 0–5 complete · **Opened:** 2026-11-30 · **Baseline commit:** `c028db0`
+
+> **Current state:** every finding below is resolved except where the Status column says
+> otherwise. The suite is 51 tests (from 5), ruff is clean, and the demo is verified
+> in-browser. Two decisions were revised during implementation on evidence that did not
+> exist when the plan was written — see §1.2. Remaining optional work is in §7.
 
 This file is the **single source of truth** for the audit sweep and its remediation.
 It is written to be resumable from a cold start — a fresh session should be able to
@@ -22,6 +27,16 @@ do not relitigate them, build on them.
 | **D-1** | **Fit one global PCA** across all species. Persist the fitted basis (mean, scale, components) in the data file; project every species through that shared basis. | `birdsong_data.json` must be regenerated and gains an envelope. Centroid comparison becomes valid, so the kNN feature becomes real rather than decorative. Resolves `C1`, enables `B1`. |
 | **D-2** | **Browser stays authoritative for uploads.** Keep offline extraction in `src/features.js`; keep `api/pipeline.py` authoritative for batch. Add a conformance test pinning the two to identical output. Delete the uncalled `/api/process` and `/api/classify`. | Demo keeps working on GitHub Pages with no API dependency and no Render cold-start. Cost: two implementations must be held in step **by test, not by hope**. Resolves `C3`. |
 | **D-3** | **Go to 20 species for real.** Run the downloader, regenerate, commit the audio, make `CREDITS.md` reflect only what actually landed. | Docs already claim 20, so this makes them true. Resolves `A5`, `C4`, `C5`. Risk: some Wikimedia URLs may 404 by now — see Trap T4. |
+
+### 1.2 Decisions revised during implementation
+
+Both were approved by the owner after the evidence came in. They supersede the
+corresponding parts of §1 above.
+
+| ID | Revision | Evidence that forced it |
+|---|---|---|
+| **D-2′** | Uploads are extracted **server-side** by `POST /api/process`, which returns coordinates already in the shared basis. `src/features.js` is demoted to a fallback whose output is marked `basis: "local"`, labelled *approximate* in the UI, and excluded from ranking. | D-2 assumed the two extractors differed only in scaling, so a conformance test could pin them together. They compute different features: spectral columns differ by ~11,000× (raw Hz vs fractions of Nyquist), and MFCCs differ in mel bank count, mel scale, dB conversion and DCT normalisation. Parity would have required porting librosa's MFCC, chroma and onset to JS (~400 lines of delicate DSP). The demo itself still needs no backend. |
+| **A12′** | The dependency refresh (Wave 6) was **pulled forward to Wave 0**. | The only interpreter available is 3.13, and the pinned `numba==0.59.1` / `numpy==1.26.4` predate 3.13 support, so the baseline environment Wave 0 depends on could not be built at all. It was also *cheaper* early: Waves 2–3 regenerate the data file from scratch, so there was no old-vs-new numerical comparison to preserve. |
 
 ### 1.1 Derived architecture (consequence of D-1 + D-2)
 
@@ -186,6 +201,22 @@ from Wave 3, so compare explicitly rather than assuming).
 
 ---
 
+## 7. Remaining / deliberately not done
+
+Nothing here blocks anything; each is a judgement call left open on purpose.
+
+| Item | Why it was left |
+|---|---|
+| **Three.js is pinned at r160** | The badge claimed r165 while the importmap pinned 0.160.0; the badge was simply wrong, so it was corrected rather than bumping a working dependency. r160 is verified in-browser. Bumping is a separate, testable change. |
+| **`Birdsong_paper.pdf`** | README linked it as "available in the repository" but it does not exist. The section was removed rather than inventing a document. Restore the section if the paper is added. |
+| **`knn.js` filename** | `C2` resolved by correcting the docs, not renaming. It is nearest-centroid, not kNN; renaming the file is churn across imports for no behavioural gain. The README now says so explicitly. |
+| **JS↔Python conformance test** | `D-2′` removes the premise. The two extractors are now *expected* to differ, and the browser path is explicitly non-comparable. The equivalent guarantee is the server round-trip test asserting a reference upload still self-classifies. |
+| **Fonts still load from fontshare.com** | Vendoring Three.js removed the runtime JS dependency; the webfont is a remaining third-party request, but it degrades to a system font and executes no code. |
+| **`energy` is per-clip normalised** | Deliberate: it drives colour, so each recording should use the full range. Documented in the README so nobody compares it across species. |
+| **PCA explains 34.6% of variance** | Expected for 57 heterogeneous features → 3 dimensions for visualisation. Raising it would mean changing the feature set or the number of components, which is a design change, not a fix. |
+
+---
+
 ## 3. Traps — things that will bite a future session
 
 | ID | Trap |
@@ -256,3 +287,19 @@ Append one entry per working session. Keep it terse — what moved, what the gat
   (`A1-A12`, `B1-B11`, `C1-C7`, `D1-D11`). `B11` found while deriving the data format.
   Forks D-1/D-2/D-3 decided by owner. Plan written. **No code changed yet.**
   Next action: Wave 0.
+- **2026-11-30 (same session)** — Waves 0–5 executed on branch `audit-remediation`.
+  - **Wave 0** (`088ca38`): A12 pulled forward out of necessity (see §1.2). Baseline
+    established: ruff clean, tests green, `pip install .` works. Gate green.
+  - **Wave 1** (`9efe902`): C3 pulled forward from Wave 3 so B3 was resolved by deleting
+    the endpoint rather than patching it. Gate green.
+  - **Wave 2 + Wave 3 Python** (`7efe248`): downloader rewritten to resolve via the
+    Commons API — 3 of the 20 hardcoded URLs had rotted, and the spoofed Chrome UA was
+    being 429-throttled, which is why the old script appeared to hang. 20/20 species
+    downloaded. Shared basis implemented; **20/20 self-classification**. Gate green.
+  - **Wave 3 frontend + D-2′** (`4edfedd`): uploads routed through the server; verified
+    in-browser that `robin.mp3` ranks robin 100%, and that the fallback degrades
+    correctly with the API down. Gate green.
+  - **Wave 4** (`af02c18`): 14 → 51 tests; Three.js vendored. Gate green.
+  - **Wave 5**: docs truth pass (this commit).
+  - **Not done:** the JS↔Python conformance test, which D-2′ makes unnecessary — the two
+    implementations are deliberately no longer expected to agree. See §7.

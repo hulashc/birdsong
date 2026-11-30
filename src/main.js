@@ -63,7 +63,7 @@ function showError(msg) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-//  AESTHETIC OVERHAUL — Axes, Grid, Labels
+//  Axes, Grid, Labels
 // ═══════════════════════════════════════════════════════════════════════════
 
 // ── Colour palette for axes ───────────────────────────────────────────────
@@ -161,7 +161,7 @@ for (const v of TICK_VALS) {
 }
 
 // ── Axis labels (CSS2D) ───────────────────────────────────────────────────
-// Redesigned: short human-readable name on top, full name below in muted text
+// Short human-readable name on top, full name below in muted text
 function addAxisLabel(shortName, fullName, pos, hex) {
   const col = `#${hex.toString(16).padStart(6, '0')}`;
   const el  = document.createElement('div');
@@ -215,7 +215,7 @@ const originMat = new THREE.MeshBasicMaterial({ color: 0x999070, transparent: tr
 scene.add(new THREE.Mesh(originGeo, originMat));
 
 // ═══════════════════════════════════════════════════════════════════════════
-//  SLOT SYSTEM (unchanged logic, aesthetic tweaks only)
+//  SLOT SYSTEM
 // ═══════════════════════════════════════════════════════════════════════════
 
 const NODE_COUNT = 80;
@@ -269,7 +269,7 @@ function makeSlot() {
 const primary   = makeSlot();
 const secondary = makeSlot();
 
-// ── Node geometry: rounded sphere instead of cube ─────────────────────────
+// ── Node geometry ─────────────────────────────────────────────────────────
 // Spheres read more naturally as "data points" than cubes
 const NODE_GEO = new THREE.SphereGeometry(0.012, 8, 8);
 const HALO_GEO = new THREE.SphereGeometry(0.034, 16, 16);
@@ -413,7 +413,7 @@ function buildSlot(slot, manifold) {
   slot.cloud = cloud;
   slot.objects.push(cloud);
 
-  // ── Node labels: redesigned ───────────────────────────────────────────
+  // ── Node labels ───────────────────────────────────────────────────────
   // Show every 10th node (less clutter), human-readable format:
   //   Energy value as a short percentage bar (▪▪▪▪▪░░░░░) + energy %
   //   Spectral centroid as "X.Xk Hz"
