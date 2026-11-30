@@ -13,6 +13,10 @@ services:
         value: birdsong_data.json
       - key: PYTHON_VERSION
         value: "3.11"
+      # Browser origins permitted to call the API. Keep in sync with wherever
+      # the frontend is published; the API refuses other origins.
+      - key: BIRDSONG_ALLOWED_ORIGINS
+        value: https://hulashc.github.io
       - key: GROQ_API_KEY
         sync: false  # set manually in Render dashboard — required for LLM features
     healthCheckPath: /health

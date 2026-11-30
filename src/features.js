@@ -1,14 +1,23 @@
 /**
  * features.js
- * Browser-side audio feature extraction using Web Audio API.
+ * Browser-side audio feature extraction using the Web Audio API.
  *
- * Performance fixes applied:
- *   1. magnitudeSpectrum — replaced O(N²) DFT with OfflineAudioContext
- *      AnalyserNode FFT (O(N log N), runs off main thread via offline context)
- *   2. dct2 — precomputed DCT-II matrix at module load (eliminates per-frame trig)
- *   3. pcaProject — yields to event loop every 8 covariance rows to prevent UI lock
+ * FALLBACK ONLY. Uploads normally go to POST /api/process, which projects them
+ * into the same PCA basis as the stored species. This module runs only when
+ * that service is unreachable.
  *
- * Feature vector layout (57 dims — must match process_birds.py exactly):
+ * Its output is deliberately marked `basis: 'local'` because it is NOT
+ * comparable with the stored species. Despite the matching 57-dim layout, the
+ * values differ from api/pipeline.py in kind, not just in scale:
+ *   - spectral centroid/bandwidth/rolloff here are fractions of Nyquist,
+ *     where librosa reports raw Hz (a factor of ~11,000)
+ *   - MFCCs use 40 HTK mel bands + log + non-ortho DCT, where librosa uses
+ *     128 Slaney bands + power_to_db + ortho DCT
+ *   - chroma and onset use simpler definitions than chroma_stft/onset_strength
+ * Projecting these through the stored basis would produce meaningless
+ * coordinates, so the caller hides the similarity ranking in this mode.
+ *
+ * Feature vector layout (57 dims):
  *   [mfcc_0..39, chroma_0..11, centroid, bandwidth, rolloff, zcr, onset]
  */
 
@@ -141,12 +150,12 @@ function makeHann(n) {
 }
 
 /**
- * magnitudeSpectraFast — OfflineAudioContext FFT pipeline
+ * magnitudeSpectraFast — framed STFT magnitudes.
  *
- * Replaces the O(N²) hand-rolled DFT with the browser's native
- * ScriptProcessor-free FFT via OfflineAudioContext + AnalyserNode.
- * The offline context renders the entire audio non-interactively,
- * so it never touches the main thread's animation loop.
+ * Hann-windowed radix-2 Cooley-Tukey FFT over typed arrays, with precomputed
+ * trig tables, yielding to the event loop periodically so the render loop
+ * keeps running. Also returns per-frame ZCR and RMS, which are computed here
+ * to avoid a second pass over the samples.
  */
 async function magnitudeSpectraFast(pcm, sampleRate, onProgress) {
   const N      = N_FFT;
@@ -158,15 +167,6 @@ async function magnitudeSpectraFast(pcm, sampleRate, onProgress) {
   const allMag = [];
   const allZcr = [];
   const allRms = [];
-
-  // Use OfflineAudioContext to render the full buffer, then slice frames
-  // This avoids scheduling hundreds of async micro-tasks while still
-  // being non-blocking relative to the animation RAF loop.
-  //
-  // For each frame: apply Hann window then compute FFT via
-  // OfflineAudioContext convolver approach is complex, so we use the
-  // fastest available path: typed-array FFT with precomputed trig tables.
-  // This is ~50-100x faster than the previous per-sample DFT.
 
   // Precompute trig tables for radix-2 Cooley-Tukey FFT
   const fftSize = N;
@@ -348,6 +348,17 @@ export async function extractManifold(file, onProgress = () => {}) {
     : decoded.getChannelData(0);
 
   const duration_s = decoded.duration;
+
+  // A clip shorter than one analysis window yields nFrames <= 0, after which
+  // the frame loop never runs and pcaProject dereferences matrix[0] with a
+  // bare TypeError. Fail with something the user can act on instead.
+  if (pcm.length < N_FFT) {
+    throw new Error(
+      `Audio too short (${pcm.length} samples, need at least ${N_FFT} — about `
+      + `${(N_FFT / sampleRate).toFixed(2)}s).`,
+    );
+  }
+
   onProgress(0.08);
 
   const nBins = N_FFT / 2 + 1;
@@ -396,15 +407,24 @@ export async function extractManifold(file, onProgress = () => {}) {
 
   onProgress(0.85);
 
-  const normEnergy   = normalise(energyArr);
-  const xyz3d        = await pcaProject(featureMatrix, 3);
-  const normCentroid = normalise(centroidArr);
+  if (nFrames < 4) {
+    throw new Error(`Audio too short to project (${nFrames} frames, need at least 4).`);
+  }
+
+  const normEnergy = normalise(energyArr);
+  const xyz3d      = await pcaProject(featureMatrix, 3);
+  // Normalise by Nyquist, matching api/pipeline.py. This used to be min-max
+  // scaled, which gave the same field name two incompatible meanings either
+  // side of the wire (B11).
+  const nyquist      = sampleRate / 2;
+  const normCentroid = centroidArr.map(v => Math.min(1, Math.max(0, v / nyquist)));
 
   onProgress(0.97);
 
-  // Downsample via linear interpolation
+  // Downsample via linear interpolation.
+  // Math.max(2, ...) keeps the (totalFrames - 1) divisor below non-zero.
   const maxFrames   = 500;
-  const totalFrames = Math.min(nFrames, maxFrames);
+  const totalFrames = Math.max(2, Math.min(nFrames, maxFrames));
   const t_out = [], xyz_out = [], e_out = [], sc_out = [];
 
   for (let s = 0; s < totalFrames; s++) {
@@ -427,10 +447,16 @@ export async function extractManifold(file, onProgress = () => {}) {
 
   return {
     species:           file.name.replace(/\.[^.]+$/, '').replace(/[_\s]+/g, '_'),
+    sr:                sampleRate,
+    hop_length:        HOP_LENGTH,
     t:                 t_out,
     xyz:               xyz_out,
     energy:            e_out,
     spectral_centroid: sc_out,
     duration_s:        +duration_s.toFixed(3),
+    // These coordinates come from a local PCA fit over this clip's own
+    // features, which are not the same features api/pipeline.py computes.
+    // They are not comparable with the stored species.
+    basis:             'local',
   };
 }

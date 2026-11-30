@@ -1,14 +1,39 @@
 /**
  * upload.js
- * Dropzone UI + file-picker wired to features.js extractManifold().
- * Calls callbacks: onManifold(manifold, file), onError(err), onProgress(ratio).
+ * Dropzone UI + file-picker.
+ *
+ * Extraction strategy
+ * -------------------
+ * The server is tried first. It projects the upload into the SAME PCA basis as
+ * the stored species, which is what makes the 3D overlay and the kNN ranking
+ * meaningful. features.js is only a fallback for when the API is unreachable:
+ * it computes different features (different mel banks, DCT normalisation and
+ * spectral units), so its coordinates are NOT comparable with the stored
+ * species and are flagged `basis: 'local'` so the caller can say so.
+ *
+ * Callbacks: onManifold(manifold, file), onError(err), onProgress(ratio).
  */
 
 import { extractManifold } from './features.js';
 
-const VALID_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'flac']);
+const VALID_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'oga', 'flac']);
 
-export function initUpload({ onManifold, onError, onProgress }) {
+/** Upload to /api/process and get back shared-basis coordinates. */
+async function extractViaServer(file, apiBase, signal) {
+  const body = new FormData();
+  body.append('file', file, file.name);
+
+  const res = await fetch(`${apiBase}/api/process`, { method: 'POST', body, signal });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Server ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`);
+  }
+  const manifold = await res.json();
+  if (!manifold.basis) manifold.basis = 'shared';
+  return manifold;
+}
+
+export function initUpload({ onManifold, onError, onProgress, apiBase, serverTimeoutMs = 45000 }) {
   const dropzone   = document.getElementById('dropzone');
   const fileInput  = document.getElementById('audioFileInput');
   const statusEl   = document.getElementById('upload-status');
@@ -21,9 +46,10 @@ export function initUpload({ onManifold, onError, onProgress }) {
   function setStatus(msg, isError = false) {
     if (!statusEl) return;
     statusEl.textContent = msg;
-    statusEl.style.color = isError
-      ? 'rgba(255, 80, 80, 0.75)'
-      : 'rgba(218, 218, 218, 0.35)';
+    // Styled by class, not an inline colour. The hardcoded light grey this
+    // replaced was invisible on the light theme's cream background, and the
+    // CSS rule for #upload-status could never win against an inline style.
+    statusEl.classList.toggle('is-error', isError);
   }
 
   function setProgress(ratio) {
@@ -63,28 +89,58 @@ export function initUpload({ onManifold, onError, onProgress }) {
     }
 
     dropzone.classList.remove('drag-over');
-    setStatus('Decoding audio…');
     setProgress(0.02);
 
-    try {
-      const manifold = await extractManifold(file, (ratio) => {
-        setProgress(ratio);
-        if (ratio < 0.75) setStatus('Extracting features…');
-        else if (ratio < 0.9) setStatus('Running PCA…');
-        else setStatus('Building manifold…');
-        if (onProgress) onProgress(ratio);
-      });
+    let manifold = null;
 
-      setProgress(1.0);
-      setStatus(`Done — ${manifold.t.length} frames`);
-
-      if (onManifold) onManifold(manifold, file);
-    } catch (err) {
-      console.error('[upload]', err);
-      setStatus('Failed: ' + (err.message || 'unknown error'), true);
-      setProgress(0);
-      if (onError) onError(err);
+    // ── Preferred path: server-side extraction in the shared basis
+    if (apiBase) {
+      setStatus('Analysing on server…');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), serverTimeoutMs);
+      try {
+        // No byte-level progress available for a single POST, so show
+        // indeterminate movement rather than a stalled bar.
+        setProgress(0.35);
+        if (onProgress) onProgress(0.35);
+        manifold = await extractViaServer(file, apiBase, controller.signal);
+        setProgress(0.95);
+      } catch (err) {
+        console.warn('[upload] server extraction unavailable, falling back:', err);
+      } finally {
+        clearTimeout(timer);
+      }
     }
+
+    // ── Fallback: local extraction (not comparable with stored species)
+    if (!manifold) {
+      setStatus('Analysing locally…');
+      try {
+        manifold = await extractManifold(file, (ratio) => {
+          setProgress(ratio);
+          if (ratio < 0.75) setStatus('Extracting features…');
+          else if (ratio < 0.9) setStatus('Projecting…');
+          else setStatus('Building manifold…');
+          if (onProgress) onProgress(ratio);
+        });
+        manifold.basis = 'local';
+      } catch (err) {
+        console.error('[upload]', err);
+        setStatus('Failed: ' + (err.message || 'unknown error'), true);
+        setProgress(0);
+        if (onError) onError(err);
+        return;
+      }
+    }
+
+    setProgress(1.0);
+    setStatus(
+      manifold.basis === 'shared'
+        ? `Done — ${manifold.t.length} frames`
+        : `Done — ${manifold.t.length} frames (approximate)`,
+    );
+
+    if (onManifold) onManifold(manifold, file);
   }
 
   // ── Click to open file picker

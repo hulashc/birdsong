@@ -16,14 +16,13 @@ clear 503 rather than crashing at startup.
 from __future__ import annotations
 
 import asyncio
-import os
 import json
+import os
 import re
 from typing import Any
 
 import httpx
 
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "llama-3.1-8b-instant"
 
@@ -31,20 +30,33 @@ _MAX_RETRIES = 3
 _RETRY_DELAY = 8
 
 
-def _available() -> bool:
-    return bool(GROQ_API_KEY)
+def _api_key() -> str:
+    """Read the key on each use rather than at import time.
+
+    Reading it at import froze whatever happened to be in the environment when
+    this module was first imported, which meant a .env loaded by the app entry
+    point afterwards had no effect.
+    """
+    return os.environ.get("GROQ_API_KEY", "")
+
+
+def available() -> bool:
+    """True if the Groq API key is configured."""
+    return bool(_api_key())
 
 
 def _sanitise_error(message: str) -> str:
-    if GROQ_API_KEY:
-        message = message.replace(GROQ_API_KEY, "[REDACTED]")
+    key = _api_key()
+    if key:
+        message = message.replace(key, "[REDACTED]")
     message = re.sub(r"Bearer\s+[^'\s]+", "Bearer [REDACTED]", message)
     return message
 
 
 async def _call_groq(messages: list[dict], temperature: float = 0.7) -> str:
     """Core Groq call with retry logic. All public helpers delegate here."""
-    if not _available():
+    key = _api_key()
+    if not key:
         raise RuntimeError("GROQ_API_KEY not set")
 
     payload = {
@@ -55,9 +67,11 @@ async def _call_groq(messages: list[dict], temperature: float = 0.7) -> str:
     }
 
     headers = {
-        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
+
+    last_error: Exception | None = None
 
     for attempt in range(_MAX_RETRIES):
         try:
@@ -70,12 +84,25 @@ async def _call_groq(messages: list[dict], temperature: float = 0.7) -> str:
                 data = resp.json()
                 return data["choices"][0]["message"]["content"].strip()
         except httpx.HTTPStatusError as exc:
-            sanitised = _sanitise_error(str(exc))
-            if exc.response.status_code != 429:
-                raise RuntimeError(sanitised) from exc
-        except Exception as exc:
-            raise RuntimeError(_sanitise_error(str(exc))) from exc
+            # 4xx other than 429 will never succeed on retry; fail immediately.
+            if exc.response.status_code != 429 and exc.response.status_code < 500:
+                raise RuntimeError(_sanitise_error(str(exc))) from exc
+            last_error = exc
+        except httpx.HTTPError as exc:
+            # Timeouts, connection resets and other transport errors are
+            # transient, so they are worth the remaining attempts.
+            last_error = exc
+        except (KeyError, IndexError, ValueError) as exc:
+            # Malformed success response — retrying will not help.
+            raise RuntimeError(
+                f"Unexpected response from Groq: {_sanitise_error(str(exc))}"
+            ) from exc
 
+        if attempt < _MAX_RETRIES - 1:
+            await asyncio.sleep(_RETRY_DELAY * (attempt + 1))
+
+    if last_error is not None:
+        raise RuntimeError(_sanitise_error(str(last_error))) from last_error
     raise RuntimeError("Too many requests — please wait a moment and try again.")
 
 
@@ -104,6 +131,11 @@ Write a concise engaging description (3-4 sentences) covering: what this bird lo
     return await _call(system, user, temperature=0.75)
 
 
+def _normalise_species(name: str) -> str:
+    """Canonical species key: lowercase with underscores for spaces."""
+    return name.strip().lower().replace(" ", "_")
+
+
 async def search(query: str, species_list: list[str]) -> list[dict[str, Any]]:
     species_set = set(species_list)
     species_json = json.dumps(species_list)
@@ -126,18 +158,23 @@ If no species match, return []."""
 
     try:
         results = json.loads(raw)
-        validated = [
-            {
-                "species": r["species"],
-                "relevance_pct": int(r["relevance_pct"]),
-                "reason": r["reason"],
-            }
-            for r in results
-            # normalise to lowercase_underscore before checking membership
-            if r.get("species", "").lower().replace(" ", "_") in species_set
-        ]
+        validated = []
+        for r in results:
+            # The model is asked for exact names but often replies in title
+            # case ("Great Tit"). Normalise, then emit the NORMALISED name so
+            # downstream lookups against the species index actually match.
+            name = _normalise_species(r.get("species", ""))
+            if name not in species_set:
+                continue
+            validated.append(
+                {
+                    "species": name,
+                    "relevance_pct": int(r["relevance_pct"]),
+                    "reason": r["reason"],
+                }
+            )
         return sorted(validated, key=lambda x: x["relevance_pct"], reverse=True)
-    except (json.JSONDecodeError, KeyError) as exc:
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"LLM returned invalid JSON: {raw}") from exc
 
 

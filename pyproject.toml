@@ -1,18 +1,52 @@
-[tool.pytest.ini_options]
-# Makes `pytest` discoverable from the repo root without needing PYTHONPATH
-pythonpath = ["."]  # adds repo root to sys.path so `import api` works
-testpaths = ["api/tests"]
-asyncio_mode = "auto"  # required for pytest-asyncio to work without decorators
-
-[tool.uvicorn]
-# Not used directly, but documents the intended startup command
-app = "api.main:app"
-
 [build-system]
-requires = ["setuptools"]
-build-backend = "setuptools.backends.legacy:build"
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "birdsong"
-version = "2.0.0"
+description = "Interactive 3D acoustic manifold visualisation of bird vocalisations"
+readme = "README.md"
 requires-python = ">=3.10"
+dynamic = ["version"]
+
+[tool.setuptools]
+packages = ["api"]
+
+[tool.setuptools.dynamic]
+version = { attr = "api.__version__" }
+
+[tool.pytest.ini_options]
+# Adds the repo root to sys.path so `import api` works without PYTHONPATH
+pythonpath = ["."]
+testpaths = ["api/tests"]
+asyncio_mode = "auto"
+# Pin the fixture loop scope explicitly; pytest-asyncio warns without it and
+# will change the default in a future release.
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "F",      # pyflakes
+    "W",      # pycodestyle warnings
+    "I",      # import sorting
+    "UP",     # pyupgrade
+    "B",      # flake8-bugbear
+    "PLC0415" # import-outside-top-level (deliberately suppressed in pipeline.py)
+]
+ignore = [
+    # `Depends`/`File`/`Query` in argument defaults is the standard FastAPI idiom.
+    "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# LLM prompt strings are kept verbatim — reflowing them would change the prompt
+# text sent to the model, since newlines are significant.
+"api/llm.py" = ["E501"]
+# Tests deliberately import the module under test inside each test function so
+# that collection succeeds even when an optional audio dependency is missing.
+"api/tests/*" = ["PLC0415"]
