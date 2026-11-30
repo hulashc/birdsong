@@ -201,6 +201,70 @@ from Wave 3, so compare explicitly rather than assuming).
 
 ---
 
+## 8. UI/UX phase
+
+A second sweep, run after Waves 0–5, focused on the interface rather than
+correctness. Findings use **`U*` IDs** on the same rules as the rest of this
+file: stable, never renumbered.
+
+**Direction (decided by the owner):** keep the existing editorial look and the
+token system — which is better than the rendered result suggested — and invert
+the hierarchy so the data reads louder than the scaffolding. Add two features:
+a timeline scrubber and a species comparison explorer.
+
+### 8.1 Bugs found during the UI work
+
+These were not in the original UI audit; they surfaced while fixing it, and
+three of them are rendering bugs rather than matters of taste.
+
+| ID | Finding | Status |
+|---|---|---|
+| **U14** | **Node colours never rendered, in either theme.** `cloudMat` was `MeshBasicMaterial({ vertexColors: true })`, but `NODE_GEO` has no `color` attribute. Three defines `USE_COLOR` from `vertexColors` and runs `vColor *= color`; the missing attribute reads as **zero**, so every node was multiplied to black *before* `instanceColor` was applied. Confirmed by instrumenting the live scene: the instance buffer held `(0.549, 0.453, 0.339)` — correct tan — while the screen showed pure black. The per-node energy colours were computed and uploaded every frame, then discarded by the shader. Only size ever varied. `instanceColor` defines `USE_INSTANCING_COLOR` on its own; `vertexColors` must not be set. | fixed |
+| **U15** | The energy ramp's top segment interpolated toward `(0.10, 0.04, 0.01)`, so the **loudest frames rendered darkest** — the inverse of the legend's pale-yellow "Peak", and worse because peak nodes are scaled largest. | fixed |
+| **U16** | Legend swatches were hardcoded hex, free to drift from the renderer — which is exactly how a pale-yellow "Peak" came to advertise a near-black value. Now painted from the live ramp. | fixed |
+| **U17** | The kNN edge graph was built, stored and recoloured **every frame at `opacity: 0`** — entirely invisible work. Now shown faintly so it earns its cost. | fixed |
+| **U18** | `upload.js` set `#upload-status` to an inline `rgba(218,218,218,0.35)`, invisible on the light theme — and being inline, the stylesheet could never override it. Same class of bug as U3/U16. | fixed |
+
+### 8.2 Original UI findings
+
+| ID | Finding | Status |
+|---|---|---|
+| **U1** | Data occupied **under 3% of the viewport** (measured: node-label bounds 104×95 in 1707×838). | fixed |
+| **U2** | Reference frame ~**4.5× larger than the data**: axes fixed at ±1.55, grid ±1.4, while a species spans ~±0.35 under the shared `coord_scale`. Most ticks fell outside the data entirely. | fixed |
+| **U3** | Energy colormap not theme-aware — tuned for the dark background, so the light theme rendered ink blots and the legend's "Silence" swatch was literally black. | fixed |
+| **U4** | Energy encoding illegible in practice. Root cause turned out to be U14 + U15. | fixed |
+| **U5** | Side panel **overflowed by 141px** once results appeared, pushing the chat composer below the fold behind a hairline scrollbar. | fixed |
+| **U6** | Composition hugs the bottom corners with a dead band across the top; no shared vertical rhythm. | partial — the transport now occupies the bottom-centre band; the wider composition is untouched |
+| **U7** | Intro subtitle wrapped mid-phrase at `max-width: 36ch`. | fixed |
+| **U8** | No transport beyond Play/Pause — no elapsed, duration or scrubbing, on a *time-series* visualisation. | fixed |
+| **U9** | **No way to compare the 20 stored species.** The shared basis made them comparable, but ranking only appears after an upload — the capability exists in the data and is unreachable from the UI. | **next** |
+| **U10** | Node labels render at 0.18 opacity for all but the active node: noise you can't read. | open |
+| **U11** | Nothing signals the scene is orbit/zoom interactive. | open |
+| **U12** | The `MFCC · PCA · 3D` pill occupies prime header space and informs nothing. | open |
+| **U13** | **Mobile unverified.** `resize_window` does not work on a maximized Chrome window, so the bottom-sheet layout and the new transport strip have never been seen below 700px. | blocked — needs an unmaximized window |
+
+### 8.3 Contrast (measured against `--surface`)
+
+Alphas were solved for the *lowest* value reaching AA, to preserve hierarchy
+rather than flattening it.
+
+| Token | Dark before → after | Light before → after |
+|---|---|---|
+| `--text-faint` | 2.60 → **4.56** | 2.19 → **4.51** |
+| `--text-muted` | 4.44 → **6.09** | 3.31 → **5.50** |
+| `--clr-amber` | 6.99 (ok) | 4.33 → **5.64** |
+
+### 8.4 Traps added by this phase
+
+| ID | Trap |
+|---|---|
+| **T7** | **Never set `vertexColors: true` on an InstancedMesh material** whose geometry has no `color` attribute — see U14. It silently zeroes every colour. If nodes ever go black again, check this first. |
+| **T8** | The transport's `const`s are declared above `loadSpecies` **deliberately**. `loadSpecies` runs during module init and calls `syncTransportDuration()`; moving the transport block back down reintroduces a temporal-dead-zone crash on startup. |
+| **T9** | Two clocks drive time: `clockTime` (RAF accumulator) and `audio.currentTime`. Anything that moves the playhead must move both, via `seekTo` — and must snap `smoothIdx`, or the trajectory lerps across the discontinuity. |
+| **T10** | Colours set as **inline styles** from JS cannot be themed and beat the stylesheet. U3, U16 and U18 were all this mistake. Style by class or CSS variable. |
+
+---
+
 ## 7. Remaining / deliberately not done
 
 Nothing here blocks anything; each is a judgement call left open on purpose.
@@ -303,3 +367,19 @@ Append one entry per working session. Keep it terse — what moved, what the gat
   - **Wave 5**: docs truth pass (this commit).
   - **Not done:** the JS↔Python conformance test, which D-2′ makes unnecessary — the two
     implementations are deliberately no longer expected to agree. See §7.
+- **2026-11-30 (same session, UI phase)** — second sweep against the interface; see §8.
+  - Supabase was considered for the backend and **rejected**: the only endpoint that
+    needs a server (`/api/process`) requires librosa/numpy/numba, and Supabase Edge
+    Functions are Deno/TypeScript. Moving it there would resurrect exactly the problem
+    D-2′ solved. There is also no database in this project — no users, auth or
+    persistence. Revisit if accounts, saved uploads or a community gallery are wanted,
+    in which case it belongs *alongside* the Python service, not instead of it.
+  - **UI Waves 1–2** (`b7c9eb7`): U14/U15/U16/U17/U18 rendering bugs, theme-aware ramp,
+    data-scaled reference frame, contrast tokens, panel overflow. The energy encoding
+    rendered for the first time.
+  - **Scrubber** (`a75123b`): U8. Verified by measurement — seek to 75% of a 9.27s clip
+    lands at 6.95s, advances 1.50s per 1.5s wall time from the seek point, holds without
+    drift while paused.
+  - **Next action:** U9, the species comparison explorer. Uploads and comparisons both
+    target the `secondary` slot, so they must be made mutually exclusive, and the upload
+    path needs re-verifying afterwards — it is the thing most at risk.
