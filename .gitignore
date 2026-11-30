@@ -12,15 +12,12 @@ venv/
 env/
 .env
 
-# Audio binaries — do not track in git
-birds/*.mp3
-birds/*.wav
-birds/*.ogg
-birds/*.flac
-
-# Generated data file — tracked so Render can serve it
-# Re-commit after running process_birds.py with new species
-# birdsong_data.json  <-- intentionally commented out
+# Bird audio IS tracked: the published demo plays these files directly, and
+# birdsong_data.json must stay in step with the recordings it was built from.
+# Regenerate both together with scripts/download_birds.py.
+#
+# birdsong_data.json is likewise tracked so Render and GitHub Pages can serve
+# it without a build step.
 
 # OS
 .DS_Store

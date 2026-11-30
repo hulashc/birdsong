@@ -274,10 +274,15 @@ const secondary = makeSlot();
 const NODE_GEO = new THREE.SphereGeometry(0.012, 8, 8);
 const HALO_GEO = new THREE.SphereGeometry(0.034, 16, 16);
 
+// NODE_GEO and HALO_GEO are module-level singletons reused by every slot, so
+// they must survive disposal. Disposing them forced a pointless GPU re-upload
+// on every species switch.
+const SHARED_GEOMETRIES = new Set([NODE_GEO, HALO_GEO]);
+
 function disposeSlot(slot) {
   for (const obj of slot.objects) {
     scene.remove(obj);
-    obj.geometry?.dispose();
+    if (obj.geometry && !SHARED_GEOMETRIES.has(obj.geometry)) obj.geometry.dispose();
     if (obj.material) (Array.isArray(obj.material) ? obj.material : [obj.material]).forEach(m => m.dispose());
   }
   for (const obj of slot.labelObjects) scene.remove(obj);
@@ -330,6 +335,10 @@ function buildSlot(slot, manifold) {
   const times   = manifold.t;
   const dur     = manifold.duration_s ?? times[times.length - 1] ?? 10;
   const spectral = manifold.spectral_centroid || [];
+  // spectral_centroid is stored normalised against Nyquist, so recovering Hz
+  // needs the sample rate. Without this the label read "0.0k Hz" for every
+  // node, since a [0,1] value divided by 1000 always rounds to 0.0.
+  const nyquist = (manifold.sr ?? 22050) / 2;
 
   const N    = NODE_COUNT;
   const step = (rawPts.length - 1) / (N - 1);
@@ -434,7 +443,7 @@ function buildSlot(slot, manifold) {
     // Spectral centroid line (only if present)
     const scLine = document.createElement('span');
     scLine.className = 'nl-sc';
-    if (sc > 0) scLine.textContent = `${(sc / 1000).toFixed(1)}k Hz`;
+    if (sc > 0) scLine.textContent = `${((sc * nyquist) / 1000).toFixed(1)}k Hz`;
 
     el.appendChild(eLine);
     if (sc > 0) el.appendChild(scLine);
@@ -471,6 +480,40 @@ function buildSlot(slot, manifold) {
   slot.smoothEnergy = 0.0;
   slot.prevClockTime = -1;
   slot.prevAni = -1;
+}
+
+// ── Camera framing ────────────────────────────────────────────────────────
+// Every species now shares one PCA basis and one global coord_scale, so a
+// single species occupies only part of the [-1, 1] cube rather than filling
+// it. A fixed camera therefore renders each trajectory far smaller than it
+// used to be. Framing the camera on whatever is loaded keeps the view tight
+// without distorting the coordinates that classification depends on.
+const _frameBox    = new THREE.Box3();
+const _frameSphere = new THREE.Sphere();
+const _frameDir    = new THREE.Vector3(0.55, 0.42, 0.78).normalize();
+
+function frameCamera() {
+  const pts = [];
+  if (primary.manifold)   pts.push(...primary.manifold.rawPts);
+  if (secondary.manifold) pts.push(...secondary.manifold.rawPts);
+  if (!pts.length) return;
+
+  _frameBox.setFromPoints(pts);
+  _frameBox.getBoundingSphere(_frameSphere);
+
+  const radius = Math.max(_frameSphere.radius, 0.05);
+  const fov    = camera.fov * (Math.PI / 180);
+  const dist   = (radius / Math.sin(fov / 2)) * 2.2;
+
+  controls.target.copy(_frameSphere.center);
+  camera.position.copy(_frameSphere.center).addScaledVector(_frameDir, dist);
+  camera.near = Math.max(dist / 500, 0.001);
+  camera.far  = dist * 20;
+  camera.updateProjectionMatrix();
+
+  controls.minDistance = radius * 0.35;
+  controls.maxDistance = dist * 5;
+  controls.update();
 }
 
 // ── Clock ─────────────────────────────────────────────────────────────────
@@ -670,8 +713,27 @@ async function loadData() {
 
 const allData = await loadData();
 
-const isSingle    = Array.isArray(allData?.t) && Array.isArray(allData?.xyz);
-const speciesMap  = !allData ? {} : (isSingle ? { [(allData.species || 'birdsong')]: allData } : allData);
+// Unwrap any supported data-file layout.
+// Version 2 nests species under "species" alongside "version" and the shared
+// PCA "basis". Treating every top-level key as a species — as this did before
+// — would list "basis" and "version" in the dropdown as if they were birds.
+function unwrapSpecies(data) {
+  if (!data) return { species: {}, basis: null };
+  if (typeof data.version === 'number' && data.species) {
+    return { species: data.species, basis: data.basis ?? null };
+  }
+  // Legacy: a single species serialised on its own, or a bare species map.
+  if (Array.isArray(data.t) && Array.isArray(data.xyz)) {
+    return { species: { [data.species || 'birdsong']: data }, basis: null };
+  }
+  const bare = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (v && typeof v === 'object' && Array.isArray(v.xyz)) bare[k] = v;
+  }
+  return { species: bare, basis: null };
+}
+
+const { species: speciesMap, basis: sharedBasis } = unwrapSpecies(allData);
 const speciesKeys = Object.keys(speciesMap);
 
 if (allData && !speciesKeys.length) {
@@ -754,6 +816,7 @@ function loadSpecies(key) {
   loadAudioForSlot(primary, key);
   setTitleLabels(key);
   updateManifoldLegend();
+  frameCamera();
 }
 
 if (canStart) {
@@ -828,6 +891,7 @@ initUpload({
     const ls = document.getElementById('legend-secondary');
     if (ls) ls.textContent = m.species.replace(/_/g, ' ');
     updateManifoldLegend();
+    frameCamera();
     showKnnResults(classify(m, knnIndex, 3));
   },
   onError(err) {

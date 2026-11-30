@@ -20,23 +20,56 @@ class SpeciesStore:
     def __init__(self, data_path: Path) -> None:
         self._data: dict[str, dict[str, Any]] = {}
         self._centroids: dict[str, np.ndarray] = {}
+        self._basis: dict[str, Any] | None = None
+        self._version: int = 0
 
-        if data_path.exists():
-            with open(data_path, encoding="utf-8") as fh:
-                raw = json.load(fh)
-            # Support both single-species and multi-species JSON
-            if isinstance(raw.get("t"), list):
-                key = str(raw.get("species", "birdsong"))
-                raw = {key: raw}
-            for key, manifold in raw.items():
-                self._data[key] = manifold
-                self._centroids[key] = _centroid(manifold["xyz"])
-        else:
+        if not data_path.exists():
             warnings.warn(
                 f"birdsong_data.json not found at {data_path}. "
                 "Species list will be empty until the file is present.",
                 stacklevel=2,
             )
+            return
+
+        with open(data_path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+
+        species_map = self._unwrap(raw)
+
+        for key, manifold in species_map.items():
+            self._data[key] = manifold
+            self._centroids[key] = _centroid(manifold["xyz"])
+
+    def _unwrap(self, raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Return the species map from any supported data-file layout.
+
+        Version 2 wraps species under a "species" key alongside "version" and
+        the shared PCA "basis". Treating every top-level key as a species — as
+        this did before — would surface "basis" and "version" as birds.
+        """
+        version = raw.get("version")
+        if isinstance(version, int) and isinstance(raw.get("species"), dict):
+            self._version = version
+            basis = raw.get("basis")
+            self._basis = basis if isinstance(basis, dict) else None
+            return raw["species"]
+
+        # Legacy layouts (version 1, no envelope).
+        self._version = 1
+        if isinstance(raw.get("t"), list):
+            # A single species serialised on its own.
+            return {str(raw.get("species", "birdsong")): raw}
+        return {k: v for k, v in raw.items() if isinstance(v, dict) and "xyz" in v}
+
+    @property
+    def basis(self) -> dict[str, Any] | None:
+        """The shared PCA basis, when the data file provides one."""
+        return self._basis
+
+    @property
+    def version(self) -> int:
+        """Data-file format version (0 when no file was loaded)."""
+        return self._version
 
     def __len__(self) -> int:
         return len(self._data)
