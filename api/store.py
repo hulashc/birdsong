@@ -117,9 +117,13 @@ def _centroid(xyz: list[list[float]]) -> np.ndarray:
 
 
 def _dist_to_similarity(dist: float) -> int:
-    """Map Euclidean distance [0, inf) → similarity percent [0, 100].
+    """Map Euclidean distance [0, inf) → similarity percent [1, 100].
 
-    Uses the same exponential decay as knn.js distToSimilarity():
-        similarity = 100 * exp(-dist * 1.5)
+    Must stay byte-identical to knn.js distToSimilarity():
+        similarity = clamp(round(100 * exp(-1.5 * dist)), 1, 100)
+
+    The [1, 100] clamp is part of the contract, not decoration — without the
+    floor this returned 0 for distant matches while the browser returned 1.
     """
-    return int(round(100.0 * np.exp(-dist * 1.5)))
+    score = 100.0 * np.exp(-dist * 1.5)
+    return int(min(100, max(1, round(float(score)))))

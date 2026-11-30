@@ -222,9 +222,10 @@ const NODE_COUNT = 80;
 const KNN_EDGES  = 3;
 const TRAIL_HOPS = 20;
 
-const _edgeCache = new WeakMap();
-function buildEdgesMemo(nodePos, N, k) {
-  if (_edgeCache.has(nodePos)) return _edgeCache.get(nodePos);
+// Build the k-nearest-neighbour edge list for the node cloud.
+// Note: this is intentionally not memoised. buildSlot() allocates a fresh
+// nodePos array on every call, so a cache keyed on it could never hit.
+function buildEdges(nodePos, N, k) {
   const edges = [];
   for (let i = 0; i < N; i++) {
     const ax = nodePos[i*3], ay = nodePos[i*3+1], az = nodePos[i*3+2];
@@ -240,7 +241,6 @@ function buildEdgesMemo(nodePos, N, k) {
       if (j > i) edges.push([i, j]);
     }
   }
-  _edgeCache.set(nodePos, edges);
   return edges;
 }
 
@@ -353,7 +353,7 @@ function buildSlot(slot, manifold) {
   slot.nodeEnergy = nodeE;
   slot.nodeRawIdx = nodeRaw;
 
-  const edges = buildEdgesMemo(nodePos, N, KNN_EDGES);
+  const edges = buildEdges(nodePos, N, KNN_EDGES);
   slot.edges  = edges;
 
   const maxEdgePts = edges.length * 2;
@@ -654,37 +654,61 @@ function loadAudioForSlot(slot, key) {
 }
 
 // ── Load data ─────────────────────────────────────────────────────────────
-let allData = null;
-try {
-  const res = await fetch('./birdsong_data.json');
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  allData = await res.json();
-} catch (err) {
-  showError(`Failed to load data: ${err.message}`);
-  console.error('[birdsong] Data load failed:', err);
+// init() returns false when the scene cannot be built, so the module finishes
+// loading with the error state visible instead of aborting mid-file.
+async function loadData() {
+  try {
+    const res = await fetch('./birdsong_data.json');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (err) {
+    showError(`Failed to load data: ${err.message}`);
+    console.error('[birdsong] Data load failed:', err);
+    return null;
+  }
 }
 
-if (!allData) throw new DOMException('Data unavailable', 'AbortError');
+const allData = await loadData();
 
 const isSingle    = Array.isArray(allData?.t) && Array.isArray(allData?.xyz);
-const speciesMap  = isSingle ? { [(allData.species || 'birdsong')]: allData } : allData;
+const speciesMap  = !allData ? {} : (isSingle ? { [(allData.species || 'birdsong')]: allData } : allData);
 const speciesKeys = Object.keys(speciesMap);
 
-if (!speciesKeys.length) {
+if (allData && !speciesKeys.length) {
   showError('birdsong_data.json is empty or malformed.');
-  throw new DOMException('Empty data', 'AbortError');
 }
 
-const knnIndex = buildIndex(speciesMap);
+// ── Required DOM nodes ────────────────────────────────────────────────────
+// These are load-bearing: without them there is no scene to drive, so fail
+// loudly here rather than throwing from an unrelated line further down.
+const select  = document.getElementById('speciesSelect');
+const overlay = document.getElementById('overlay');
+const playBtn = document.getElementById('playBtn');
+
+const missing = [
+  ['speciesSelect', select],
+  ['overlay', overlay],
+  ['playBtn', playBtn],
+].filter(([, el]) => !el).map(([id]) => id);
+
+if (missing.length) {
+  showError(`Page markup is missing required element(s): ${missing.join(', ')}`);
+  console.error('[birdsong] Missing DOM elements:', missing);
+}
+
+const canStart = Boolean(speciesKeys.length) && missing.length === 0;
+
+const knnIndex = canStart ? buildIndex(speciesMap) : [];
 
 // ── Dropdown ──────────────────────────────────────────────────────────────
-const select = document.getElementById('speciesSelect');
-select.innerHTML = '';
-for (const key of speciesKeys) {
-  const opt = document.createElement('option');
-  opt.value = key;
-  opt.textContent = key.replace(/_/g, ' ');
-  select.appendChild(opt);
+if (canStart) {
+  select.innerHTML = '';
+  for (const key of speciesKeys) {
+    const opt = document.createElement('option');
+    opt.value = key;
+    opt.textContent = key.replace(/_/g, ' ');
+    select.appendChild(opt);
+  }
 }
 
 function setTitleLabels(name) {
@@ -696,7 +720,7 @@ function setTitleLabels(name) {
 
 function updateManifoldLegend() {
   const el = document.getElementById('manifold-legend');
-  el.classList.toggle('visible', !!secondary.manifold);
+  if (el) el.classList.toggle('visible', !!secondary.manifold);
   const lp = document.getElementById('legend-primary');
   if (lp) lp.textContent = select.value.replace(/_/g, ' ');
 }
@@ -732,19 +756,19 @@ function loadSpecies(key) {
   updateManifoldLegend();
 }
 
-loadSpecies(speciesKeys[0]);
-select.value = speciesKeys[0];
-select.addEventListener('change', () => {
-  if (primary.audio) primary.audio.pause();
-  loadSpecies(select.value);
-});
+if (canStart) {
+  loadSpecies(speciesKeys[0]);
+  select.value = speciesKeys[0];
+  select.addEventListener('change', () => {
+    if (primary.audio) primary.audio.pause();
+    loadSpecies(select.value);
+  });
+
+  playBtn.style.display = 'block';
+  playBtn.textContent   = 'Play';
+}
 
 // ── Overlay / Pause ───────────────────────────────────────────────────────
-const overlay   = document.getElementById('overlay');
-const playBtn   = document.getElementById('playBtn');
-
-playBtn.style.display = 'block';
-playBtn.textContent   = 'Play';
 
 function startPlayback() {
   playing = true;
@@ -770,20 +794,22 @@ function pausePlayback() {
   resetNodeScales(secondary);
 }
 
-overlay.addEventListener('click', () => {
-  overlay.classList.add('hidden');
-  setTimeout(() => { overlay.style.display = 'none'; }, 900);
-  startPlayback();
-}, { once: true });
+if (canStart) {
+  overlay.addEventListener('click', () => {
+    overlay.classList.add('hidden');
+    setTimeout(() => { overlay.style.display = 'none'; }, 900);
+    startPlayback();
+  }, { once: true });
 
-overlay.addEventListener('keydown', e => {
-  if (e.key === 'Enter' || e.key === ' ') overlay.click();
-});
+  overlay.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') overlay.click();
+  });
 
-playBtn.addEventListener('click', e => {
-  e.stopPropagation();
-  if (playing) pausePlayback(); else startPlayback();
-});
+  playBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    if (playing) pausePlayback(); else startPlayback();
+  });
+}
 
 // ── Upload ────────────────────────────────────────────────────────────────
 initUpload({

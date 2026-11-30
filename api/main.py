@@ -5,28 +5,55 @@ Endpoints
 ---------
 GET  /health             – liveness probe
 GET  /api/species        – list all species with metadata
-POST /api/process        – upload audio → manifold JSON
-POST /api/classify       – manifold JSON → top-K nearest species
-POST /api/describe       – classify result → LLM species description
+POST /api/describe       – classification result → LLM species description
 POST /api/search         – natural language query → ranked species
 POST /api/chat           – conversational birdsong assistant
+
+Audio feature extraction, PCA projection and classification all run in the
+browser (``src/features.js``, ``src/knn.js``) so the published demo needs no
+backend. See AUDIT.md decision D-2. The server's role is the species index
+plus the LLM endpoints.
 """
 
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from api import __version__, llm
-from api.pipeline import process_audio
 from api.store import SpeciesStore
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+# Load .env before anything reads os.environ. api.llm reads GROQ_API_KEY
+# lazily, so it picks up whatever this puts in place.
+load_dotenv()
+
+DATA_PATH = Path(os.environ.get("BIRDSONG_DATA_PATH", "birdsong_data.json"))
+
+# Browsers enforce CORS, so a wildcard here lets any page spend this service's
+# Groq quota. Override with a comma-separated BIRDSONG_ALLOWED_ORIGINS.
+_DEFAULT_ALLOWED_ORIGINS = (
+    "https://hulashc.github.io",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+)
+_origins_env = os.environ.get("BIRDSONG_ALLOWED_ORIGINS", "")
+ALLOWED_ORIGINS = [o.strip() for o in _origins_env.split(",") if o.strip()] or list(
+    _DEFAULT_ALLOWED_ORIGINS
+)
+
+# Maximum chat turns to keep in context (prevents token limit crashes)
+_MAX_CHAT_HISTORY = 10
+
 
 # ---------------------------------------------------------------------------
 # App
@@ -34,49 +61,36 @@ from api.store import SpeciesStore
 
 app = FastAPI(
     title="Birdsong API",
-    description="Acoustic manifold extraction, species classification, and LLM intelligence",
+    description="Species index and LLM intelligence for the acoustic manifold",
     version=__version__,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
-DATA_PATH = Path(os.environ.get("BIRDSONG_DATA_PATH", "birdsong_data.json"))
 store = SpeciesStore(DATA_PATH)
-
-# Maximum chat turns to keep in context (prevents token limit crashes)
-_MAX_CHAT_HISTORY = 10
 
 
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
 
-class ManifoldPayload(BaseModel):
+class DescribeMatch(BaseModel):
+    """One entry from the browser-side classifier's ranked output."""
     species: str
-    sr: int
-    hop_length: int
-    duration_s: float
-    features_used: list[str]
-    t: list[float]
-    xyz: list[list[float]]
-    energy: list[float]
-    spectral_centroid: list[float]
-
-
-class ClassifyRequest(BaseModel):
-    manifold: ManifoldPayload
-    k: int = 3
+    similarity_pct: float
+    rank: int | None = None
+    distance: float | None = None
 
 
 class DescribeRequest(BaseModel):
-    """Send the classify() output directly to get an LLM description."""
-    species: str                          # top-ranked species name
-    matches: list[dict[str, Any]]        # full classify() response
+    """Send the classifier's output directly to get an LLM description."""
+    species: str                      # top-ranked species name
+    matches: list[DescribeMatch]      # full ranked result
 
 
 class SearchRequest(BaseModel):
@@ -99,11 +113,12 @@ class ChatRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _llm_check() -> None:
-    """Raise 503 if Groq API key is not configured."""
-    if not llm._available():
+    """Raise 503 if the Groq API key is not configured."""
+    if not llm.available():
         raise HTTPException(
             503,
-            "LLM not available — set the GROQ_API_KEY environment variable on Render",
+            "LLM not available — set the GROQ_API_KEY environment variable "
+            "(in .env locally, or in the Render dashboard when deployed)",
         )
 
 
@@ -115,8 +130,9 @@ def _llm_check() -> None:
 def health() -> dict[str, str]:
     return {
         "status": "ok",
+        "version": __version__,
         "species_loaded": str(len(store)),
-        "llm": "ready" if llm._available() else "not configured",
+        "llm": "ready" if llm.available() else "not configured",
     }
 
 
@@ -125,66 +141,16 @@ def list_species() -> list[dict[str, Any]]:
     return store.list_metadata()
 
 
-@app.post("/api/process", tags=["audio"])
-async def process(
-    file: UploadFile = File(...),
-    duration: float = 10.0,
-) -> JSONResponse:
-    """Upload audio → manifold JSON."""
-    duration = min(max(duration, 1.0), 60.0)
-    max_bytes = 50 * 1024 * 1024
-
-    content_length = int(file.headers.get("content-length", 0))
-    if content_length > max_bytes:
-        raise HTTPException(413, "File too large (max 50 MB)")
-
-    suffix = Path(file.filename or "upload").suffix.lower() or ".wav"
-    if suffix not in {".mp3", ".wav", ".ogg", ".flac"}:
-        raise HTTPException(415, f"Unsupported audio format: {suffix}")
-
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp_path = tmp.name
-        chunk_total = 0
-        async for chunk in file:
-            chunk_total += len(chunk)
-            if chunk_total > max_bytes:
-                raise HTTPException(413, "File too large (max 50 MB)")
-            tmp.write(chunk)
-
-    try:
-        species_name = Path(file.filename or "upload").stem.lower().replace(" ", "_")
-        manifold = process_audio(tmp_path, species=species_name, duration=duration)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"Processing failed: {exc}") from exc
-    finally:
-        os.unlink(tmp_path)
-
-    return JSONResponse(content=manifold)
-
-
-@app.post("/api/classify", tags=["ml"])
-def classify(body: ClassifyRequest) -> list[dict[str, Any]]:
-    """Manifold → top-K nearest species."""
-    k = max(1, min(body.k, len(store)))
-    return store.classify(body.manifold.model_dump(), k=k)
-
-
 @app.post("/api/describe", tags=["llm"])
 async def describe(body: DescribeRequest) -> dict[str, str]:
     """
-    Takes the output of /api/classify and returns an LLM-generated
+    Takes the browser classifier's output and returns an LLM-generated
     natural language description of the top species.
-
-    Typical flow:
-      1. POST /api/process  →  manifold
-      2. POST /api/classify →  matches
-      3. POST /api/describe →  { species, description }
     """
     _llm_check()
+    matches = [m.model_dump() for m in body.matches]
     try:
-        text = await llm.describe(body.species, body.matches)
+        text = await llm.describe(body.species, matches)
     except Exception as exc:
         raise HTTPException(502, f"LLM error: {exc}") from exc
     return {"species": body.species, "description": text}
@@ -214,9 +180,9 @@ async def chat(body: ChatRequest) -> dict[str, str]:
     """
     Multi-turn conversational birdsong assistant.
 
-    Send the full conversation history each time.
-    The assistant has context of all species in the database.
-    History is capped at the last 10 turns to stay within token limits.
+    Send the full conversation history each time. The assistant has context of
+    all species in the database. History is capped at the last 10 turns to stay
+    within token limits.
 
     Example body:
     {
