@@ -120,6 +120,46 @@
     #playBtn:hover { background: var(--bg); border-color: var(--text-muted); }
     #playBtn.playing { background: var(--text-col); color: var(--bg); border-color: var(--text-col); }
 
+    /* TRANSPORT */
+    /* Sits in the band between the side panel and the legend so it never
+       collides with either; both are bottom-anchored in the corners. */
+    #transport {
+      position: fixed; bottom: 14px; left: 280px; right: 224px;
+      margin: 0 auto; max-width: 560px; z-index: 10;
+      display: none; align-items: center; gap: var(--sp-4);
+      padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-2);
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--r-full); box-shadow: var(--shadow-md);
+    }
+    #transport.ready { display: flex; }
+    .tp-time {
+      font-family: var(--font-mono); font-size: var(--text-xs);
+      color: var(--text-muted); font-variant-numeric: tabular-nums;
+      min-width: 36px; text-align: center; flex-shrink: 0;
+    }
+    #tpTrack {
+      position: relative; flex: 1; height: 28px;
+      display: flex; align-items: center;
+      cursor: pointer; touch-action: none;
+    }
+    #tpTrack::before {
+      content: ''; position: absolute; left: 0; right: 0; height: 4px;
+      border-radius: var(--r-full); background: var(--border-dim);
+    }
+    #tpFill {
+      position: absolute; left: 0; height: 4px; width: 0;
+      border-radius: var(--r-full); background: var(--clr-teal);
+    }
+    #tpHandle {
+      position: absolute; left: 0; width: 12px; height: 12px;
+      border-radius: 50%; background: var(--clr-teal);
+      border: 2px solid var(--surface); box-shadow: var(--shadow-sm);
+      transform: translateX(-50%);
+      transition: transform 0.15s var(--ease-out);
+    }
+    #tpTrack:hover #tpHandle, #tpTrack:focus-visible #tpHandle { transform: translateX(-50%) scale(1.25); }
+    #transport #playBtn { display: block; margin: 0; }
+
     /* SIDE PANEL — desktop */
     #side-panel {
       position: fixed; bottom: 14px; left: 14px;
@@ -164,7 +204,8 @@
     .dz-hint { font-size: 10px; letter-spacing: 0.10em; text-transform: uppercase; color: var(--text-faint); }
     #upload-progress-bg { height: 2px; background: var(--border-dim); border-radius: var(--r-full); margin-top: var(--sp-3); overflow: hidden; }
     #upload-progress-bar { height: 100%; width: 0%; background: var(--clr-teal); border-radius: var(--r-full); transition: width 0.35s var(--ease-out), opacity 0.35s; opacity: 0; }
-    #upload-status { font-size: 10px; font-weight: 700; letter-spacing: 0.10em; text-transform: uppercase; color: var(--text-faint); margin-top: var(--sp-2); min-height: 14px; line-height: 1.6; }
+    #upload-status { font-size: 10px; font-weight: 700; letter-spacing: 0.10em; text-transform: uppercase; color: var(--text-muted); margin-top: var(--sp-2); min-height: 14px; line-height: 1.6; }
+    #upload-status.is-error { color: var(--clr-r); }
     #mode-badge { font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--clr-amber); margin-top: var(--sp-2); }
     #knn-results { display: none; padding: var(--sp-4) var(--sp-5); border-top: 1px solid var(--border); }
     #knn-results .sec-label { margin-bottom: var(--sp-4); }
@@ -222,6 +263,12 @@
       #topbar { top: 8px; left: 8px; right: 8px; height: 48px; }
       .tb-badge { display: none; }
       #legend { display: none; }
+
+      /* Lift the transport clear of the collapsed bottom sheet (56px peek). */
+      #transport {
+        left: 8px; right: 8px; bottom: 68px;
+        max-width: none; margin: 0;
+      }
 
       /* Sheet sits at the very bottom, peeking 56px above the fold */
       #side-panel {
@@ -303,9 +350,28 @@
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
         </svg>
       </button>
-      <button id="playBtn" type="button" aria-label="Play or pause the animation">Pause</button>
     </div>
   </header>
+
+  <!-- TRANSPORT — playback position for the time-series trajectory -->
+  <div id="transport" aria-label="Playback">
+    <button id="playBtn" type="button" aria-label="Play or pause the animation">Pause</button>
+    <span class="tp-time" id="tpElapsed">0:00</span>
+    <div
+      id="tpTrack"
+      role="slider"
+      tabindex="0"
+      aria-label="Playback position"
+      aria-valuemin="0"
+      aria-valuemax="0"
+      aria-valuenow="0"
+      aria-valuetext="0:00 of 0:00"
+    >
+      <div id="tpFill"></div>
+      <div id="tpHandle"></div>
+    </div>
+    <span class="tp-time" id="tpDuration">0:00</span>
+  </div>
 
   <aside id="side-panel" aria-label="Controls">
 

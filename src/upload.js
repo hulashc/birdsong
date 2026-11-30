@@ -46,9 +46,10 @@ export function initUpload({ onManifold, onError, onProgress, apiBase, serverTim
   function setStatus(msg, isError = false) {
     if (!statusEl) return;
     statusEl.textContent = msg;
-    statusEl.style.color = isError
-      ? 'rgba(255, 80, 80, 0.75)'
-      : 'rgba(218, 218, 218, 0.35)';
+    // Styled by class, not an inline colour. The hardcoded light grey this
+    // replaced was invisible on the light theme's cream background, and the
+    // CSS rule for #upload-status could never win against an inline style.
+    statusEl.classList.toggle('is-error', isError);
   }
 
   function setProgress(ratio) {

@@ -608,15 +608,71 @@ function frameCamera() {
 }
 
 // ── Clock ─────────────────────────────────────────────────────────────────
+// Time comes from two sources: clockTime, a RAF accumulator, and the audio
+// element's own currentTime once it can play. Seeking therefore has to move
+// both, or they drift apart and the trajectory fights the sound.
 let clockTime = 0;
 let lastRAF   = null;
 let playing   = false;
+let scrubbing = false;
 
 const MAX_DELTA = 1 / 30;
 
 function currentTime(slot) {
   if (slot.audioReady && slot.audio && !slot.audio.paused) return slot.audio.currentTime;
   return clockTime;
+}
+
+/** Duration of the primary manifold — the timeline the transport displays. */
+function timelineDuration() {
+  const m = primary.manifold;
+  if (!m) return 0;
+  return m.duration_s || m.times?.[m.times.length - 1] || 0;
+}
+
+/** Current position within that timeline, wrapped into [0, duration). */
+function timelinePosition() {
+  const dur = timelineDuration();
+  if (dur <= 0) return 0;
+  const t = currentTime(primary);
+  return ((t % dur) + dur) % dur;
+}
+
+/**
+ * Jump both the clock and every slot's audio to `seconds`.
+ *
+ * Slots can have different durations (10.0s vs 1.13s), so each one wraps the
+ * master time into its own length. The smoothing state is snapped rather than
+ * lerped — without that the trajectory interpolates across the discontinuity
+ * and whips through the manifold on every seek.
+ */
+function seekTo(seconds) {
+  const dur = timelineDuration();
+  if (dur <= 0) return;
+  const t = clamp(seconds, 0, dur);
+
+  clockTime = t;
+  lastRAF   = null;   // don't bill the seek as elapsed time on the next frame
+
+  for (const slot of [primary, secondary]) {
+    if (!slot.manifold) continue;
+    const sd = slot.manifold.duration_s || dur;
+    if (slot.audio && slot.audioReady) {
+      // Seeking an unbuffered element throws; the visual seek still stands.
+      try { slot.audio.currentTime = sd > 0 ? t % sd : t; } catch { /* not seekable yet */ }
+    }
+    slot.smoothIdx     = fracNodeForTime(slot, t);
+    slot.prevClockTime = t;
+    slot.prevAni       = -1;
+    clearTrail(slot);
+  }
+
+  // Paused seeks still need one update, since animate() only ticks when playing.
+  if (!playing) {
+    tickSlot(primary, 1 / 60);
+    if (secondary.manifold) tickSlot(secondary, 1 / 60);
+  }
+  updateTransport();
 }
 
 function fracNodeForTime(slot, ct) {
@@ -916,6 +972,108 @@ function showKnnUnavailable() {
   panel.style.display = 'block';
 }
 
+// ── Transport ─────────────────────────────────────────────────────────────
+const transportEl = document.getElementById('transport');
+const tpTrack     = document.getElementById('tpTrack');
+const tpFill      = document.getElementById('tpFill');
+const tpHandle    = document.getElementById('tpHandle');
+const tpElapsed   = document.getElementById('tpElapsed');
+const tpDuration  = document.getElementById('tpDuration');
+
+function formatTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+let _lastElapsedLabel = '';
+
+function updateTransport() {
+  if (!tpTrack) return;
+  const dur = timelineDuration();
+  const pos = timelinePosition();
+  const pct = dur > 0 ? (pos / dur) * 100 : 0;
+
+  if (tpFill)   tpFill.style.width = `${pct}%`;
+  if (tpHandle) tpHandle.style.left = `${pct}%`;
+
+  // The text only changes once a second; skip the DOM write on other frames.
+  const label = formatTime(pos);
+  if (label !== _lastElapsedLabel) {
+    _lastElapsedLabel = label;
+    if (tpElapsed) tpElapsed.textContent = label;
+    tpTrack.setAttribute('aria-valuetext', `${label} of ${formatTime(dur)}`);
+  }
+  tpTrack.setAttribute('aria-valuenow', pos.toFixed(1));
+}
+
+function syncTransportDuration() {
+  if (!tpTrack) return;
+  const dur = timelineDuration();
+  if (tpDuration) tpDuration.textContent = formatTime(dur);
+  tpTrack.setAttribute('aria-valuemax', dur.toFixed(1));
+  _lastElapsedLabel = '';
+  updateTransport();
+}
+
+function seekFromPointer(clientX) {
+  const r = tpTrack.getBoundingClientRect();
+  if (r.width <= 0) return;
+  seekTo(((clientX - r.left) / r.width) * timelineDuration());
+}
+
+if (tpTrack) {
+  let resumeAfterScrub = false;
+
+  tpTrack.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    tpTrack.setPointerCapture(e.pointerId);
+    scrubbing = true;
+    // Let go of the audio while dragging, otherwise it keeps advancing and
+    // fights every seek.
+    resumeAfterScrub = playing;
+    primary.audio?.pause();
+    secondary.audio?.pause();
+    seekFromPointer(e.clientX);
+  });
+
+  tpTrack.addEventListener('pointermove', e => {
+    if (scrubbing) seekFromPointer(e.clientX);
+  });
+
+  function endScrub(e) {
+    if (!scrubbing) return;
+    scrubbing = false;
+    try { tpTrack.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    if (resumeAfterScrub) {
+      primary.audio?.play().catch(() => {});
+      if (secondary.audio) secondary.audio.play().catch(() => {});
+    }
+  }
+  tpTrack.addEventListener('pointerup', endScrub);
+  tpTrack.addEventListener('pointercancel', endScrub);
+
+  // The scene had no keyboard affordance at all before this.
+  tpTrack.addEventListener('keydown', e => {
+    const dur  = timelineDuration();
+    const step = e.shiftKey ? 5 : 1;
+    const pos  = timelinePosition();
+    let handled = true;
+    switch (e.key) {
+      case 'ArrowLeft':  case 'ArrowDown': seekTo(pos - step); break;
+      case 'ArrowRight': case 'ArrowUp':   seekTo(pos + step); break;
+      case 'Home':                         seekTo(0); break;
+      case 'End':                          seekTo(Math.max(0, dur - 0.05)); break;
+      case ' ': case 'Enter':
+        if (playing) pausePlayback(); else startPlayback();
+        break;
+      default: handled = false;
+    }
+    if (handled) e.preventDefault();
+  });
+}
+
 function loadSpecies(key) {
   const mRaw = speciesMap[key];
   if (!mRaw) return;
@@ -925,6 +1083,12 @@ function loadSpecies(key) {
   setTitleLabels(key);
   updateManifoldLegend();
   frameCamera();
+
+  // Restart the timeline: species durations differ (1.1s to 10s), so carrying
+  // the old position over would put the playhead somewhere arbitrary.
+  clockTime = 0;
+  lastRAF   = null;
+  syncTransportDuration();
 }
 
 if (canStart) {
@@ -937,6 +1101,7 @@ if (canStart) {
 
   playBtn.style.display = 'block';
   playBtn.textContent   = 'Play';
+  transportEl?.classList.add('ready');
 }
 
 // ── Overlay / Pause ───────────────────────────────────────────────────────
@@ -1069,18 +1234,19 @@ function animate(ts) {
   requestAnimationFrame(animate);
   controls.update();
 
-  if (playing) {
-    let delta = 0;
-    if (lastRAF !== null) {
-      delta = Math.min((ts - lastRAF) / 1000, MAX_DELTA);
-      clockTime += delta;
-    }
-    lastRAF = ts;
-    if (delta > 0) {
-      tickSlot(primary, delta);
-      if (secondary.manifold) tickSlot(secondary, delta);
-    }
+  let delta = 0;
+  if (lastRAF !== null) delta = Math.min((ts - lastRAF) / 1000, MAX_DELTA);
+  lastRAF = ts;
+
+  // While scrubbing the clock is driven by the pointer, not by elapsed time.
+  if (playing && !scrubbing) clockTime += delta;
+
+  if ((playing || scrubbing) && delta > 0) {
+    tickSlot(primary, delta);
+    if (secondary.manifold) tickSlot(secondary, delta);
+    updateTransport();
   }
+
   renderer.render(scene, camera);
   css2d.render(scene, camera);
 }
