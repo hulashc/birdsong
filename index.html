@@ -159,6 +159,7 @@
     .knn-pct { font-size: var(--text-xs); font-weight: 700; color: var(--clr-teal); font-family: var(--font-mono); }
     .knn-bar { height: 2px; background: var(--border-dim); border-radius: var(--r-full); margin-bottom: var(--sp-4); overflow: hidden; }
     .knn-bar-fill { height: 100%; background: linear-gradient(90deg, var(--clr-teal), var(--clr-amber)); border-radius: var(--r-full); transition: width 0.7s var(--ease-out); }
+    .knn-note { font-size: var(--text-xs); line-height: 1.5; color: var(--text-faint); }
 
     /* LLM SECTION */
     #llm-section { padding: var(--sp-4) var(--sp-5); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--sp-3); }
@@ -383,6 +384,24 @@
 
   <input type="file" id="audioFileInput" accept="audio/*" style="display:none" />
 
+  <!-- API CONFIG -->
+  <!-- Single place the backend URL is configured. Override for local
+       development with ?api=http://localhost:8000, which is remembered for
+       the session, or by setting window.BIRDSONG_API_BASE before this runs. -->
+  <script>
+    (() => {
+      const DEFAULT_API = 'https://birdsong-fdaf.onrender.com';
+      const param = new URLSearchParams(location.search).get('api');
+      if (param) {
+        try { sessionStorage.setItem('birdsong_api_base', param); } catch { /* private mode */ }
+      }
+      let stored = null;
+      try { stored = sessionStorage.getItem('birdsong_api_base'); } catch { /* private mode */ }
+      window.BIRDSONG_API_BASE =
+        (window.BIRDSONG_API_BASE || param || stored || DEFAULT_API).replace(/\/+$/, '');
+    })();
+  </script>
+
   <script type="importmap">
     { "imports": {
       "three":         "https://unpkg.com/three@0.160.0/build/three.module.js",
@@ -443,7 +462,7 @@
   <!-- LLM CHAT HANDLER -->
   <script>
     (() => {
-      const LLM_ENDPOINT = 'https://birdsong-fdaf.onrender.com/api/chat';
+      const LLM_ENDPOINT = `${window.BIRDSONG_API_BASE}/api/chat`;
 
       const input    = document.getElementById('llmInput');
       const submit   = document.getElementById('llmSubmit');

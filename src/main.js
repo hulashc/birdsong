@@ -808,6 +808,23 @@ function hideKnnResults() {
   if (panel) panel.style.display = 'none';
 }
 
+// Shown when an upload was extracted locally: the manifold is still drawn, but
+// its coordinates are not in the stored species' basis, so it cannot be ranked
+// against them.
+function showKnnUnavailable() {
+  const panel = document.getElementById('knn-results');
+  const list  = document.getElementById('knn-list');
+  if (!panel || !list) return;
+  list.innerHTML = '';
+  const note = document.createElement('div');
+  note.className = 'knn-note';
+  note.textContent =
+    'Analysed locally — the API was unreachable. The shape is shown, but it '
+    + 'cannot be compared with the reference species.';
+  list.appendChild(note);
+  panel.style.display = 'block';
+}
+
 function loadSpecies(key) {
   const mRaw = speciesMap[key];
   if (!mRaw) return;
@@ -876,6 +893,7 @@ if (canStart) {
 
 // ── Upload ────────────────────────────────────────────────────────────────
 initUpload({
+  apiBase: window.BIRDSONG_API_BASE || '',
   onManifold(m, file) {
     buildSlot(secondary, m);
     if (secondary.audio) { secondary.audio.pause(); secondary.audio.src = ''; }
@@ -892,7 +910,15 @@ initUpload({
     if (ls) ls.textContent = m.species.replace(/_/g, ' ');
     updateManifoldLegend();
     frameCamera();
-    showKnnResults(classify(m, knnIndex, 3));
+
+    // Only rank when the upload shares the stored species' PCA basis.
+    // Locally-extracted coordinates come from different features entirely, so
+    // a similarity score against the stored centroids would be meaningless.
+    if (m.basis === 'local') {
+      showKnnUnavailable();
+    } else {
+      showKnnResults(classify(m, knnIndex, 3));
+    }
   },
   onError(err) {
     console.error('Upload error:', err);

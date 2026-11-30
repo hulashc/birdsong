@@ -5,28 +5,40 @@ Endpoints
 ---------
 GET  /health             – liveness probe
 GET  /api/species        – list all species with metadata
+POST /api/process        – upload audio → manifold in the shared PCA basis
 POST /api/describe       – classification result → LLM species description
 POST /api/search         – natural language query → ranked species
 POST /api/chat           – conversational birdsong assistant
 
-Audio feature extraction, PCA projection and classification all run in the
-browser (``src/features.js``, ``src/knn.js``) so the published demo needs no
-backend. See AUDIT.md decision D-2. The server's role is the species index
-plus the LLM endpoints.
+The published demo itself needs no backend: it renders birdsong_data.json
+directly and classifies in the browser with src/knn.js, which is valid because
+every species already shares one PCA basis.
+
+Uploads are different. Reproducing librosa's MFCC, chroma and onset features
+in JavaScript closely enough to project through that shared basis proved
+impractical — the two implementations compute genuinely different features,
+with the spectral columns alone differing by a factor of ~11,000 — so an
+upload is extracted here and returned already projected into the shared basis.
+src/features.js remains as a local fallback for when this service is
+unreachable, and its output is labelled approximate because it is not
+comparable with the stored species.
 """
 
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from api import __version__, llm
+from api.pipeline import process_audio
 from api.store import SpeciesStore
 
 # ---------------------------------------------------------------------------
@@ -139,6 +151,65 @@ def health() -> dict[str, str]:
 @app.get("/api/species", tags=["data"])
 def list_species() -> list[dict[str, Any]]:
     return store.list_metadata()
+
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+ALLOWED_SUFFIXES = {".mp3", ".wav", ".ogg", ".oga", ".flac"}
+
+
+@app.post("/api/process", tags=["audio"])
+async def process(
+    file: UploadFile = File(...),
+    duration: float = 10.0,
+) -> JSONResponse:
+    """Upload audio → manifold projected into the shared PCA basis.
+
+    Returning coordinates in the *stored* basis is the point of this endpoint:
+    it is what makes an uploaded recording directly comparable with the species
+    already in birdsong_data.json, both for the 3D overlay and for kNN.
+    """
+    duration = min(max(duration, 1.0), 60.0)
+
+    suffix = Path(file.filename or "upload").suffix.lower() or ".wav"
+    if suffix not in ALLOWED_SUFFIXES:
+        raise HTTPException(415, f"Unsupported audio format: {suffix}")
+
+    # tmp_path is created inside the try so that every exit path — including
+    # the 413 below, which previously escaped before any cleanup existed —
+    # runs the finally block.
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp_path = tmp.name
+            total = 0
+            while chunk := await file.read(1 << 20):
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise HTTPException(413, "File too large (max 50 MB)")
+                tmp.write(chunk)
+
+        species_name = Path(file.filename or "upload").stem.lower().replace(" ", "_")
+        try:
+            manifold = process_audio(
+                tmp_path,
+                species=species_name,
+                duration=duration,
+                basis=store.basis,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(500, f"Processing failed: {exc}") from exc
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+    # Tells the client whether these coordinates may be compared with the
+    # stored species, or are only meaningful on their own.
+    manifold["basis"] = "shared" if store.basis else "local"
+    return JSONResponse(content=manifold)
 
 
 @app.post("/api/describe", tags=["llm"])
