@@ -7,6 +7,7 @@ so results are consistent between browser-side and server-side paths.
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,6 @@ class SpeciesStore:
                 self._data[key] = manifold
                 self._centroids[key] = _centroid(manifold["xyz"])
         else:
-            import warnings
             warnings.warn(
                 f"birdsong_data.json not found at {data_path}. "
                 "Species list will be empty until the file is present.",

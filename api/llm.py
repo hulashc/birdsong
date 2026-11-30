@@ -16,8 +16,8 @@ clear 503 rather than crashing at startup.
 from __future__ import annotations
 
 import asyncio
-import os
 import json
+import os
 import re
 from typing import Any
 

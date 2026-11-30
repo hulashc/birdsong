@@ -14,21 +14,19 @@ POST /api/chat           – conversational birdsong assistant
 
 from __future__ import annotations
 
-import json
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from api import __version__, llm
 from api.pipeline import process_audio
 from api.store import SpeciesStore
-from api import llm
 
 # ---------------------------------------------------------------------------
 # App
@@ -37,7 +35,7 @@ from api import llm
 app = FastAPI(
     title="Birdsong API",
     description="Acoustic manifold extraction, species classification, and LLM intelligence",
-    version="3.0.0",
+    version=__version__,
 )
 
 app.add_middleware(

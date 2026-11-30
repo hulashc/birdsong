@@ -1,9 +1,9 @@
-import os
 import json
+import os
 import traceback
 
-import numpy as np
 import librosa
+import numpy as np
 from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 

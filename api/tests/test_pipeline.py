@@ -11,7 +11,8 @@ import pytest
 
 def _make_sine_wav(path: str, duration: float = 2.0, sr: int = 22050) -> None:
     """Write a simple sine-wave WAV file for testing."""
-    import wave, struct, math  # noqa: E401
+    import math
+    import wave
 
     n_samples = int(sr * duration)
     t = np.linspace(0, duration, n_samples, endpoint=False)
@@ -74,7 +75,8 @@ def test_process_audio_energy_clipped(tmp_path):
 
 def test_process_audio_too_short_raises(tmp_path):
     """Very short audio should raise ValueError."""
-    import wave, struct  # noqa: E401
+    import struct
+    import wave
 
     wav_path = str(tmp_path / "short.wav")
     with wave.open(wav_path, "w") as wf:

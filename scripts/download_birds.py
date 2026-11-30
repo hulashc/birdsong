@@ -17,11 +17,11 @@ just run it again — it skips already-downloaded files.
 """
 
 import os
+import subprocess
 import sys
 import time
-import subprocess
-import urllib.request
 import urllib.error
+import urllib.request
 
 # ---------------------------------------------------------------------------
 # Curated list: (slug, wikimedia_commons_direct_url)
@@ -99,7 +99,7 @@ def download_with_retry(name, url, dest):
                 print(f"    [rate-limited] waiting {wait}s before retry {attempt + 1}/{MAX_RETRIES}...")
                 time.sleep(wait)
             elif e.code == 404:
-                return False, f"404 Not Found — URL may have moved"
+                return False, "404 Not Found — URL may have moved"
             else:
                 wait = RETRY_WAIT[min(attempt, len(RETRY_WAIT) - 1)]
                 print(f"    [HTTP {e.code}] waiting {wait}s before retry {attempt + 1}/{MAX_RETRIES}...")
@@ -115,7 +115,7 @@ downloaded = []
 skipped    = []
 
 print(f"Saving to: {BIRDS_DIR}")
-print(f"Note: Wikimedia rate-limits bulk downloads. Script will retry automatically.\n")
+print("Note: Wikimedia rate-limits bulk downloads. Script will retry automatically.\n")
 
 for name, url in BIRDS:
     dest = os.path.join(BIRDS_DIR, f"{name}.ogg")
